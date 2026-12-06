@@ -5,6 +5,7 @@ from pathlib import Path
 import re
 
 from docx import Document
+from docx.enum.style import WD_STYLE_TYPE
 from docx.enum.table import WD_TABLE_ALIGNMENT, WD_CELL_VERTICAL_ALIGNMENT
 from docx.enum.text import WD_ALIGN_PARAGRAPH
 from docx.oxml import OxmlElement
@@ -12,6 +13,8 @@ from docx.oxml.ns import qn
 from docx.shared import Cm, Pt, RGBColor
 
 from new_output import display_text, publish
+from response_images import add_figure
+from word_outline import CHINESE_PREFIX, DECIMAL_PREFIX, MEASURE, add_toc, bind_outline, legacy_prefix
 
 
 NUMBER_PART = r"(?:[0-9０-９]+|[零〇一二两三四五六七八九十百千万]+)"
@@ -35,10 +38,16 @@ def require_text(value, label):
     return value
 
 
+def is_file_title(text, match):
+    if re.match(r"^(?:[a-zA-Z]:[\\/]|\\\\|/)", text):
+        return True
+    suffix = FILE_TITLE.search(text.rstrip())
+    return suffix and (not match or suffix.start(1) > match.start("title") or suffix[1].lower() in FILE_SUFFIXES)
+
+
 def title_text(text, numbered=False):
     match = ATTACHMENT_HEADING.fullmatch(text)
-    suffix = FILE_TITLE.search(text.rstrip())
-    if suffix and (not match or suffix.start(1) > match.start("title") or suffix[1].lower() in FILE_SUFFIXES):
+    if is_file_title(text, match):
         return text
     if numbered and match and not re.fullmatch(SECTION_NUMBER, match["title"].strip()):
         text = f"{match['number'] or match['bracketed']}. {match['title']}"
@@ -50,7 +59,121 @@ def heading_text(block):
     preserve = block.get("preserve_heading", False)
     if type(preserve) is not bool:
         raise ValueError("preserve_heading 应为 true 或 false")
-    return text if preserve else title_text(text, numbered=True)
+    if preserve or is_file_title(text, ATTACHMENT_HEADING.fullmatch(text)):
+        return text
+    # Keep the delimiter while migrating old headings padded with fullwidth spaces.
+    text = re.sub(r"^\s*([0-9０-９]+(?:[.．][0-9０-９]+)*)[ \t\u3000]+", r"\1 ", text)
+    return title_text(text, numbered=True)
+
+
+def sparse_procurement_headings(blocks):
+    """Identify nonconsecutive external labels within the same parent chapter."""
+    parents = {}
+    siblings = {}
+    for index, block in enumerate(blocks, 1):
+        if not isinstance(block, dict) or block.get("kind") != "heading":
+            continue
+        level, text = block.get("level", 1), block.get("text")
+        if type(level) is not int or not 1 <= level <= 4 or not isinstance(text, str):
+            continue
+        parents = {depth: pos for depth, pos in parents.items() if depth < level}
+        parent = max(parents.values(), default=0)
+        parents[level] = index
+        if not (ATTACHMENT_HEADING.fullmatch(text) or CHINESE_PREFIX.fullmatch(text)):
+            continue
+        label = legacy_prefix(title_text(text, numbered=True), level)
+        if label:
+            siblings.setdefault((parent, level), []).append((index, label[0]))
+    fixed = {}
+    for group in siblings.values():
+        labels = [parts for _, parts in group]
+        if any(a[:-1] != b[:-1] or b[-1] != a[-1] + 1 for a, b in zip(labels, labels[1:])):
+            fixed.update(group)
+    return fixed
+
+
+def configure_series(doc, source_styles, members, anchor, forced_starts):
+    """Keep external chapter labels fixed while their editable subheadings count locally."""
+    key, offset, parent_numbers = anchor
+    styles = source_styles[offset:]
+    starts = [1] * len(styles)
+    formats = {}
+    if offset:
+        styles = []
+        for i, base in enumerate(source_styles[offset:]):
+            style = doc.styles.add_style(f"分节 {key} 标题 {offset + i + 1}", WD_STYLE_TYPE.PARAGRAPH)
+            style.base_style = base
+            style.next_paragraph_style = doc.styles["Normal"]
+            styles.append(style)
+            prefix = ".".join(str(n) for n in parent_numbers)
+            counters = ".".join("%" + str(n) for n in range(1, i + 2))
+            formats[i] = ("decimal", prefix + "." + counters)
+    planned = {}
+    seen = set()
+    for index, level, text, parsed in members:
+        local = level - offset
+        if parsed:
+            parts, text, (kind, pattern) = parsed
+            if local not in seen:
+                numbers = dict(enumerate(parts, level - len(parts) + 1))
+                for d, value in numbers.items():
+                    if d > offset and d - offset not in seen:
+                        starts[d - offset - 1] = value
+                if offset:
+                    parents = dict(enumerate(parent_numbers, offset - len(parent_numbers) + 1))
+                    parents.update(numbers)
+                    def label(match):
+                        d = int(match[1])
+                        return str(parents[d]) if d <= offset else "%" + str(d - offset)
+                    pattern = re.sub(r"%([1-9])", label, pattern)
+                formats[local - 1] = (kind, pattern)
+        seen.add(local)
+        planned[index] = (styles[local - 1], text, False)
+    bind_outline(doc, styles, forced_starts if forced_starts is not None else starts, formats)
+    for level, style in enumerate(styles, offset):
+        style.element.get_or_add_pPr().find(qn("w:outlineLvl")).set(qn("w:val"), str(level))
+    return planned
+
+
+def prepare_headings(doc, spec):
+    """Plan list styles before writing paragraphs, including old numbered JSON headings."""
+    styles = [doc.styles[f"Heading {n}"] for n in range(1, 5)]
+    headings = {}
+    sparse = sparse_procurement_headings(spec["blocks"])
+    base = (0, 0, ())
+    series = {base: []}
+    anchors = {}
+    for index, block in enumerate(spec["blocks"], 1):
+        if not isinstance(block, dict) or block.get("kind") != "heading":
+            continue
+        try:
+            level = block.get("level", 1)
+            if type(level) is not int or not 1 <= level <= len(styles):
+                raise ValueError("标题等级应为 1 至 4")
+            text = heading_text(block)
+            attachment = ATTACHMENT_HEADING.fullmatch(block["text"])
+            anchors = {d: anchor for d, anchor in anchors.items() if d < level}
+            current = anchors[max(anchors)] if anchors else base
+            fixed = index in sparse or block.get("preserve_heading", False) or is_file_title(block["text"], attachment)
+            prefix = None if fixed else legacy_prefix(text, level)
+            # Preserve nonsequential external identifiers (e.g. an attachment 4-2)
+            # or an explicit label incompatible with the supplied heading depth.
+            if not prefix and not fixed:
+                numeric = DECIMAL_PREFIX.fullmatch(text)
+                fixed = bool(attachment or CHINESE_PREFIX.fullmatch(text) or
+                             (numeric and not (numeric["sep"].isspace() and MEASURE.match(numeric["title"]))))
+            if fixed:
+                headings[index] = (styles[level - 1], text, True)
+                if index in sparse:
+                    anchors[level] = (index, level, sparse[index])
+            else:
+                series.setdefault(current, []).append((index, level, text, prefix))
+        except ValueError as exc:
+            raise ValueError(f"第 {index} 个内容块：{exc}") from exc
+    for anchor, members in series.items():
+        starts = spec.get("heading_starts") if anchor == base else None
+        headings.update(configure_series(doc, styles, members, anchor, starts))
+    return headings
 
 
 def font(style, name, size, bold=False):
@@ -146,16 +269,19 @@ def compose(source):
             ppr.remove(border)
     if "title" in spec:
         doc.add_paragraph(title_text(require_text(spec["title"], "title")), "Title")
+    headings = prepare_headings(doc, spec)
     for index, block in enumerate(spec["blocks"], 1):
         try:
             if not isinstance(block, dict):
                 raise ValueError("内容块需要为对象")
             kind = block.get("kind")
             if kind == "heading":
-                level = block.get("level", 1)
-                if type(level) is not int or not 1 <= level <= 4:
-                    raise ValueError("标题等级应为 1 至 4")
-                doc.add_heading(heading_text(block), level)
+                style, text, fixed = headings[index]
+                heading = doc.add_paragraph(text, style=style)
+                if fixed:
+                    heading._p.get_or_add_pPr().get_or_add_numPr().get_or_add_numId().val = 0
+            elif kind == "toc":
+                add_toc(doc, block.get("depth", 3), block.get("title", "目录"))
             elif kind == "paragraph":
                 text = require_text(block.get("text"), "text")
                 p = doc.add_paragraph(display_text(text))
@@ -165,12 +291,7 @@ def compose(source):
             elif kind == "table":
                 add_table(doc, block)
             elif kind == "image":
-                path = (source.parent / require_text(block.get("path"), "path")).resolve()
-                if not path.is_relative_to(source.parent.resolve()) or path.suffix.lower() not in (".png", ".jpg", ".jpeg"):
-                    raise ValueError("请将 PNG/JPEG 放在内容清单所在目录或其子目录")
-                doc.add_picture(str(path), width=Cm(15))
-                if block.get("caption"):
-                    doc.add_paragraph(display_text(require_text(block["caption"], "caption")))
+                add_figure(doc, source.parent, block)
             elif kind == "page_break":
                 doc.add_page_break()
             else:
