@@ -12,6 +12,7 @@ from docx.oxml import OxmlElement
 from docx.oxml.ns import qn
 from docx.shared import Cm, Pt, RGBColor
 
+from body_style import STYLE_NAME, configure_body, leading_ideographic_spaces, set_char_indent
 from new_output import display_text, publish
 from response_images import add_figure
 from word_outline import CHINESE_PREFIX, DECIMAL_PREFIX, MEASURE, add_toc, bind_outline, legacy_prefix
@@ -103,7 +104,7 @@ def configure_series(doc, source_styles, members, anchor, forced_starts):
         for i, base in enumerate(source_styles[offset:]):
             style = doc.styles.add_style(f"分节 {key} 标题 {offset + i + 1}", WD_STYLE_TYPE.PARAGRAPH)
             style.base_style = base
-            style.next_paragraph_style = doc.styles["Normal"]
+            style.next_paragraph_style = doc.styles[STYLE_NAME]
             styles.append(style)
             prefix = ".".join(str(n) for n in parent_numbers)
             counters = ".".join("%" + str(n) for n in range(1, i + 2))
@@ -261,8 +262,10 @@ def compose(source):
     font(normal, "宋体", 11)
     normal.paragraph_format.space_after = Pt(6)
     normal.paragraph_format.line_spacing = 1.4
+    body_style, keep_mixed_indents = configure_body(doc, spec)
     for style, size in [("Title", 22), ("Heading 1", 16), ("Heading 2", 14), ("Heading 3", 12), ("Heading 4", 11)]:
         font(doc.styles[style], "黑体", size, True)
+        doc.styles[style].next_paragraph_style = body_style
         doc.styles[style].paragraph_format.keep_with_next = True
         ppr = doc.styles[style].element.get_or_add_pPr()
         for border in ppr.findall(qn("w:pBdr")):
@@ -284,10 +287,9 @@ def compose(source):
                 add_toc(doc, block.get("depth", 3), block.get("title", "目录"))
             elif kind == "paragraph":
                 text = require_text(block.get("text"), "text")
-                p = doc.add_paragraph(display_text(text))
-                indent_chars = len(text) - len(text.lstrip("\u3000"))
-                if indent_chars:
-                    p._p.get_or_add_pPr().get_or_add_ind().set(qn("w:firstLineChars"), str(indent_chars * 100))
+                p = doc.add_paragraph(display_text(text), style=body_style)
+                if keep_mixed_indents and (indent := leading_ideographic_spaces(text)):
+                    set_char_indent(p._p, indent)
             elif kind == "table":
                 add_table(doc, block)
             elif kind == "image":
