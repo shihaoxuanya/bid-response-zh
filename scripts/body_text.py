@@ -16,6 +16,7 @@ from docx.text.paragraph import Paragraph
 from lxml import etree as ET
 
 from body_format import apply_profile, build_profile, properties, values_for
+from body_style import explicit_properties
 from new_output import publish
 from number_headings import field_paragraphs, require, serialize, xml
 
@@ -38,9 +39,9 @@ P_CHILDREN = {qn("w:" + k) for k in ("pPr", "r", "hyperlink", "bookmarkStart", "
 R_CHILDREN = {qn("w:" + k) for k in ("rPr", "t", "tab", "commentReference")}
 
 
-def typed_indent(text):
+def typed_indent(text, force=False):
     match = re.match(r"^[ \t\u3000]+", text)
-    if match and match[0] != " ":
+    if match and (force or match[0] != " "):
         return match[0]
     return ""
 
@@ -64,9 +65,9 @@ def clear_typed_indent(p, prefix):
     require(not remaining, "无法定位完整的手工缩进")
 
 
-def exemplar_profile(document, p, no, notes):
+def exemplar_profile(document, p, no, notes, overrides, force_indent):
     prefix = typed_indent(p.text)
-    if prefix:
+    if prefix and not force_indent:
         layers = [*properties(document.styles, p.style, "pPr")]
         if p._p.pPr is not None:
             layers.append(p._p.pPr)
@@ -84,7 +85,7 @@ def exemplar_profile(document, p, no, notes):
             notes[str(no)] = f"基准段首的 {len(prefix)} 个全角空格转换为样式中的首行字符缩进"
         else:
             raise ValueError(f"基准段 {no} 仅以制表符或普通空格缩进，请另选带段落缩进的基准，或先在副本中设置正确的首行缩进")
-    return build_profile(document, p)
+    return build_profile(document, p, overrides)
 
 
 def paragraph_kind(p, fields):
@@ -144,19 +145,21 @@ def changes_for(document, plan, digest):
         return paragraphs[i - 1]
 
     normalized, inserted, exemplars = {}, {}, []
-    for group in groups:
+    for gi, group in enumerate(groups):
         require(isinstance(group, dict), "每组须为对象")
-        require(not set(group) - {"exemplar", "normalize", "insert_after"}, "组内包含未知字段")
+        require(not set(group) - {"exemplar", "normalize", "insert_after", "body_format"}, "组内包含未知字段")
         ex = group.get("exemplar")
         select(ex)
-        exemplars.append(ex)
+        settings = group.get("body_format", {})
+        overrides = explicit_properties(settings)
+        exemplars.append((ex, overrides, "first_line_chars" in settings))
         targets, additions = group.get("normalize", []), group.get("insert_after", [])
         require(isinstance(targets, list) and isinstance(additions, list) and (targets or additions),
                 "每组至少需要一项 normalize 或 insert_after")
         for no in targets:
             select(no)
             require(no not in normalized, f"重复指定普通段落 {no}")
-            normalized[no] = ex
+            normalized[no] = gi
         for addition in additions:
             require(isinstance(addition, dict), "每个插入锚点须为对象")
             no, texts = addition.get("paragraph"), addition.get("texts")
@@ -167,30 +170,36 @@ def changes_for(document, plan, digest):
             require(isinstance(texts, list) and texts and
                     all(isinstance(t, str) and t.strip() and not re.search(r"[\r\n\v\f]", t) for t in texts),
                     f"锚点 {no} 的 texts 须为非空单段文本数组")
-            inserted[no] = ex, texts
+            inserted[no] = gi, texts
 
     notes, cleared, inserted_with_indent = {}, [], 0
-    profiles = {ex: exemplar_profile(document, paragraphs[ex - 1], ex, notes)
-                for ex in dict.fromkeys(exemplars)}
-    for no, ex in normalized.items():
+    profiles = [exemplar_profile(document, paragraphs[ex - 1], ex, notes, overrides, force_indent)
+                for ex, overrides, force_indent in exemplars]
+    for no, gi in normalized.items():
         p = paragraphs[no - 1]
-        prefix = typed_indent(p.text)
+        prefix = typed_indent(p.text, force=exemplars[gi][2])
         if prefix:
             clear_typed_indent(p, prefix)
             cleared.append(no)
-        apply_profile(p, profiles[ex])
-    for no, (ex, texts) in inserted.items():
+        apply_profile(p, profiles[gi])
+    for no, (gi, texts) in inserted.items():
         prior = paragraphs[no - 1]
         for text in texts:
             node = OxmlElement("w:p")
             prior._p.addnext(node)
             prior = Paragraph(node, prior._parent)
-            prefix = typed_indent(text)
+            prefix = typed_indent(text, force=exemplars[gi][2])
             prior.add_run(text[len(prefix):])
             inserted_with_indent += bool(prefix)
-            apply_profile(prior, profiles[ex])
+            apply_profile(prior, profiles[gi])
+    group_styles = [{"group": i + 1, "exemplar": ex, "style": profiles[i].name}
+                    for i, (ex, _, _) in enumerate(exemplars)]
+    by_exemplar = {}
+    for row in group_styles:
+        by_exemplar.setdefault(str(row["exemplar"]), set()).add(row["style"])
     return {"normalized": len(normalized), "inserted": sum(len(t) for _, t in inserted.values()),
-            "styles": {str(ex): style.name for ex, style in profiles.items()},
+            "styles": {ex: next(iter(names)) for ex, names in by_exemplar.items() if len(names) == 1},
+            "group_styles": group_styles,
             "indent_adjustments": {"exemplars": notes, "normalized_paragraphs": cleared,
                                   "inserted_paragraphs": inserted_with_indent}}
 
