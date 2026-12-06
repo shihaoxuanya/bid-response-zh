@@ -131,7 +131,7 @@ def representative_fonts(document, paragraph, inherited):
                               else "eastAsia" if unicodedata.east_asian_width(c) in ("W", "F") else "western")
                     weights[script][key] += 1
     if not groups:
-        return inherited
+        return deepcopy(inherited)
     common = groups[weights["any"].most_common(1)[0][0]]
     selected = deepcopy(common)
     for channel, script in zip(FONT_CHANNELS, ("western", "western", "eastAsia", "cs")):
@@ -160,7 +160,7 @@ def residual(layers, controlled):
     return values
 
 
-def build_profile(document, exemplar):
+def build_profile(document, exemplar, overrides=None):
     """Return an existing or derived self-continuing ParagraphStyle in this document."""
     if exemplar.part is not document.part or not exemplar.text.strip():
         raise ValueError("正文参照须为当前文档正文内有文字的段落")
@@ -173,6 +173,10 @@ def build_profile(document, exemplar):
     wanted_p = deepcopy(inherited_p)
     merge_values(wanted_p, exemplar._p.pPr, P_KEYS)
     wanted_r = representative_fonts(document, exemplar, inherited_r)
+    if overrides is not None:
+        ppr, rpr = overrides
+        merge_values(wanted_p, ppr, P_KEYS)
+        merge_values(wanted_r, rpr, R_KEYS)
     other_p, other_r = residual(base_p, P_KEYS), residual(base_r, R_KEYS)
     for candidate in [base, *styles]:
         if candidate.type != WD_STYLE_TYPE.PARAGRAPH or candidate.next_paragraph_style.style_id != candidate.style_id:

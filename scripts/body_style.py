@@ -1,10 +1,10 @@
-"""Shared paragraph appearance for the editable prose in a newly composed response."""
+"""Shared tender-specified body formatting for new and existing Word documents."""
 from math import isfinite
 
 from docx.enum.style import WD_STYLE_TYPE
-from docx.enum.text import WD_ALIGN_PARAGRAPH, WD_LINE_SPACING
+from docx.enum.text import WD_ALIGN_PARAGRAPH
+from docx.oxml import OxmlElement
 from docx.oxml.ns import qn
-from docx.shared import Pt
 
 
 STYLE_NAME = "投标正文"
@@ -42,55 +42,74 @@ def set_char_indent(element, count):
     ind.set(qn("w:firstLineChars"), str(round(count * 100)))
 
 
-def configure_body(doc, spec):
-    settings = spec.get("body_format", {})
+def explicit_properties(settings, defaults=None):
+    """Return detached pPr and rPr containing only explicitly requested settings."""
     if not isinstance(settings, dict):
         raise ValueError("body_format 应为对象")
     unknown = settings.keys() - FIELDS
     if unknown:
         raise ValueError("body_format 未识别的字段：" + "、".join(sorted(unknown)))
+    if defaults:
+        settings = {**defaults, **settings}
+    ppr, rpr = OxmlElement("w:pPr"), OxmlElement("w:rPr")
+    for field, slots in (("latin_font", ("ascii", "hAnsi", "cs")), ("east_asia_font", ("eastAsia",))):
+        if field in settings:
+            name = font_name(settings[field], field)
+            for slot in slots:
+                rpr.get_or_add_rFonts().set(qn("w:" + slot), name)
+    if "size_pt" in settings:
+        size = numeric(settings["size_pt"], "size_pt", scale=2)
+        if size < 0.5 or size * 2 != int(size * 2):
+            raise ValueError("body_format.size_pt 应为正数，按半磅设置")
+        for name in ("sz", "szCs"):
+            el = OxmlElement("w:" + name)
+            el.set(qn("w:val"), str(int(size * 2)))
+            rpr.append(el)
+    for edge in ("before", "after"):
+        field = f"space_{edge}_pt"
+        if field in settings:
+            value = numeric(settings[field], field, scale=20)
+            spacing = ppr.get_or_add_spacing()
+            spacing.set(qn("w:" + edge), str(round(value * 20)))
+            spacing.set(qn("w:" + edge + "Autospacing"), "0")
+    if "alignment" in settings:
+        alignment = settings["alignment"]
+        if not isinstance(alignment, str) or alignment not in ALIGNMENT:
+            raise ValueError("body_format.alignment 可选 left、center、right 或 justify")
+        ppr.get_or_add_jc().val = ALIGNMENT[alignment]
+    if "line_spacing" in settings:
+        line = settings["line_spacing"]
+        rules = {"multiple": "auto", "exact": "exact", "at_least": "atLeast"}
+        if not isinstance(line, dict) or set(line) != {"mode", "value"} or not isinstance(line["mode"], str) or line["mode"] not in rules:
+            raise ValueError("body_format.line_spacing 需要 mode 和 value；mode 可选 multiple、exact 或 at_least")
+        units = 240 if line["mode"] == "multiple" else 20
+        line_value = round(numeric(line["value"], "line_spacing.value", scale=units) * units)
+        if line_value < 1:
+            raise ValueError("body_format.line_spacing.value 应为大于零且可表示的行距")
+        spacing = ppr.get_or_add_spacing()
+        spacing.set(qn("w:line"), str(line_value))
+        spacing.set(qn("w:lineRule"), rules[line["mode"]])
+    if "first_line_chars" in settings:
+        count = numeric(settings["first_line_chars"], "first_line_chars", scale=100)
+        ppr.get_or_add_ind().set(qn("w:firstLineChars"), str(round(count * 100)))
+    return ppr, rpr
 
-    style = doc.styles.add_style(STYLE_NAME, WD_STYLE_TYPE.PARAGRAPH)
-    style.element.set(qn("w:styleId"), "BidBody")
-    style.base_style = doc.styles["Normal"]
-    style.element.get_or_add_next().val = style.style_id
-    style.quick_style = True
-    native = style.element.get_or_add_rPr().get_or_add_rFonts()
-    latin = font_name(settings.get("latin_font", "宋体"), "latin_font")
-    for key in ("ascii", "hAnsi", "cs"):
-        native.set(qn("w:" + key), latin)
-    native.set(qn("w:eastAsia"), font_name(settings.get("east_asia_font", "宋体"), "east_asia_font"))
-    size = numeric(settings.get("size_pt", 11), "size_pt", scale=2)
-    if size < 0.5 or size * 2 != int(size * 2):
-        raise ValueError("body_format.size_pt 应为正数，按半磅设置")
-    style.font.size = Pt(size)
 
-    fmt = style.paragraph_format
-    fmt.space_before = Pt(numeric(settings.get("space_before_pt", 0), "space_before_pt", scale=20))
-    fmt.space_after = Pt(numeric(settings.get("space_after_pt", 6), "space_after_pt", scale=20))
-    alignment = settings.get("alignment", "left")
-    if not isinstance(alignment, str) or alignment not in ALIGNMENT:
-        raise ValueError("body_format.alignment 可选 left、center、right 或 justify")
-    fmt.alignment = ALIGNMENT[alignment]
-    line = settings.get("line_spacing", {"mode": "multiple", "value": 1.4})
-    if not isinstance(line, dict) or set(line) != {"mode", "value"} or line["mode"] not in ("multiple", "exact", "at_least"):
-        raise ValueError("body_format.line_spacing 需要 mode 和 value；mode 可选 multiple、exact 或 at_least")
-    multiple = line["mode"] == "multiple"
-    units = 240 if multiple else 20
-    spacing = numeric(line["value"], "line_spacing.value", scale=units)
-    if round(spacing * units) < 1:
-        raise ValueError("body_format.line_spacing.value 应为大于零且可表示的行距")
-    if multiple:
-        fmt.line_spacing = float(spacing)
-    else:
-        fmt.line_spacing = Pt(spacing)
-        fmt.line_spacing_rule = WD_LINE_SPACING.EXACTLY if line["mode"] == "exact" else WD_LINE_SPACING.AT_LEAST
-
+def configure_body(doc, spec):
+    settings = spec.get("body_format", {})
     old_counts = {leading_ideographic_spaces(b["text"]) for b in spec["blocks"]
                   if isinstance(b, dict) and b.get("kind") == "paragraph"
                   and isinstance(b.get("text"), str) and b["text"].strip()}
     inferred = next(iter(old_counts)) if len(old_counts) == 1 else 0
-    indent = numeric(settings.get("first_line_chars", inferred), "first_line_chars", scale=100)
-    set_char_indent(style.element, indent)
+    defaults = {"latin_font": "宋体", "east_asia_font": "宋体", "size_pt": 11, "space_before_pt": 0,
+                "space_after_pt": 6, "alignment": "left", "line_spacing": {"mode": "multiple", "value": 1.4},
+                "first_line_chars": inferred}
+    ppr, rpr = explicit_properties(settings, defaults)
+    style = doc.styles.add_style(STYLE_NAME, WD_STYLE_TYPE.PARAGRAPH)
+    style.element.set(qn("w:styleId"), "BidBody")
+    style.base_style = doc.styles["Normal"]
+    style.next_paragraph_style = style
+    style.quick_style = True
+    style.element.extend((ppr, rpr))
     keep_mixed_indents = "first_line_chars" not in settings and len(old_counts) > 1
     return style, keep_mixed_indents
