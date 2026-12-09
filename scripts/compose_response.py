@@ -13,7 +13,7 @@ from docx.oxml.ns import qn
 from docx.shared import Cm, Pt, RGBColor
 
 from body_style import STYLE_NAME, configure_body, leading_ideographic_spaces, set_char_indent
-from new_output import display_text, publish
+from new_output import display_text, normalize_padding, publish
 from response_images import add_figure
 from word_outline import CHINESE_PREFIX, DECIMAL_PREFIX, MEASURE, add_toc, bind_outline, legacy_prefix
 
@@ -196,7 +196,7 @@ def add_table(doc, block):
         raise ValueError("headers 应为非空的文字列表")
     if not isinstance(rows, list) or any(not isinstance(row, list) or len(row) != len(headers) for row in rows):
         raise ValueError("表格每行的单元格数应与表头一致")
-    labels = ["".join(h.split()) for h in headers]
+    labels = ["".join(display_text(h).split()) for h in headers]
     response_table = block.get("role") == "response_deviation"
     if "role" not in block:
         deviation_labels = [h for h in labels if "偏离" in h or "偏差" in h]
@@ -251,6 +251,16 @@ def compose(source):
     spec = json.loads(source.read_text(encoding="utf-8-sig"))
     if not isinstance(spec, dict) or not isinstance(spec.get("blocks"), list) or not spec["blocks"]:
         raise ValueError("需要含有非空 blocks 列表的对象")
+    # Resolve layout markers before inferring body indents and parsing typed outline numbers.
+    for block in spec["blocks"]:
+        if not isinstance(block, dict) or not isinstance(block.get("text"), str):
+            continue
+        if block.get("kind") == "paragraph":
+            block["text"] = normalize_padding(block["text"])
+        elif block.get("kind") == "heading" and not block.get("preserve_heading"):
+            text = normalize_padding(block["text"])
+            if not is_file_title(text, ATTACHMENT_HEADING.fullmatch(text)):
+                block["text"] = text
     doc = Document()
     doc.core_properties.author = "作者"
     doc.core_properties.last_modified_by = "作者"

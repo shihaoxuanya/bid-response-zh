@@ -17,7 +17,7 @@ from lxml import etree as ET
 
 from body_format import apply_profile, build_profile, properties, values_for
 from body_style import explicit_properties
-from new_output import publish
+from new_output import display_text, normalize_padding, publish
 from number_headings import field_paragraphs, require, serialize, xml
 
 
@@ -185,11 +185,13 @@ def changes_for(document, plan, digest):
     for no, (gi, texts) in inserted.items():
         prior = paragraphs[no - 1]
         for text in texts:
+            text = normalize_padding(text)
+            require(text.strip(), f"锚点 {no} 的新增正文仅含排版占位")
             node = OxmlElement("w:p")
             prior._p.addnext(node)
             prior = Paragraph(node, prior._parent)
             prefix = typed_indent(text, force=exemplars[gi][2])
-            prior.add_run(text[len(prefix):])
+            prior.add_run(display_text(text[len(prefix):]))
             inserted_with_indent += bool(prefix)
             apply_profile(prior, profiles[gi])
     group_styles = [{"group": i + 1, "exemplar": ex, "style": profiles[i].name}

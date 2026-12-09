@@ -8,6 +8,8 @@ from docx.oxml.ns import qn
 from docx.parts.numbering import NumberingPart
 from docx.shared import Pt
 
+from new_output import display_text
+
 
 def element(tag, **attrs):
     node = OxmlElement("w:" + tag)
@@ -78,6 +80,7 @@ def add_toc(document, depth=3, title="目录"):
         raise ValueError("目录深度 depth 应为 1 至 9")
     if not isinstance(title, str):
         raise ValueError("目录标题 title 应为文字")
+    title = display_text(title)
     if title.strip():
         caption = document.add_paragraph()
         caption.alignment = WD_ALIGN_PARAGRAPH.CENTER
