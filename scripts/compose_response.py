@@ -1,5 +1,6 @@
 """Compose editable free-format sections. Fixed forms use fill_form.py."""
 import argparse
+from itertools import accumulate
 import json
 from pathlib import Path
 import re
@@ -207,7 +208,11 @@ def add_table(doc, block):
     weights = block.get("widths", [1] * len(headers))
     if not isinstance(weights, list) or len(weights) != len(headers) or any(type(x) not in (int, float) or not 0 < x < 10000 for x in weights):
         raise ValueError("widths 应为与表头等长的正数列表")
-    widths = [Cm(16.5 * weight / sum(weights)) for weight in weights]
+    # Word stores percentages in fiftieths of a percent. Round the boundaries
+    # so all column shares together still occupy exactly 100% of the table.
+    total_weight = sum(weights)
+    boundaries = [0] + [round(5000 * value / total_weight) for value in accumulate(weights)]
+    shares = [right - left for left, right in zip(boundaries, boundaries[1:])]
     table = doc.add_table(rows=0, cols=len(headers))
     table.style = "Table Grid"
     borders = OxmlElement("w:tblBorders")
@@ -219,17 +224,24 @@ def add_table(doc, block):
         borders.append(line)
     table._tbl.tblPr.insert_element_before(borders, "w:shd", "w:tblLayout", "w:tblCellMar", "w:tblLook")
     table.alignment = WD_TABLE_ALIGNMENT.CENTER
-    table.autofit = False
-    for column, width in zip(table.columns, widths):
-        column.width = width
+    table.autofit = True
+    preferred_width = table._tbl.tblPr.find(qn("w:tblW"))
+    preferred_width.set(qn("w:type"), "pct")
+    preferred_width.set(qn("w:w"), "5000")
+    # Seed the grid at the current section width for readers using the cached layout.
+    grid_width = sum(column.width for column in table.columns)
+    for column, share in zip(table.columns, shares):
+        column.width = round(grid_width * share / 5000)
     for index, values in enumerate([headers] + rows):
         row = table.add_row()
         if not index:
             row._tr.get_or_add_trPr().append(OxmlElement("w:tblHeader"))
-        for cell, value, width in zip(row.cells, values, widths):
+        for cell, value, share in zip(row.cells, values, shares):
             if not isinstance(value, (str, int, float)) or isinstance(value, bool):
                 raise ValueError("单元格应为文字或数字，空白请传空字符串")
-            cell.width = width
+            preferred_width = cell._tc.get_or_add_tcPr().get_or_add_tcW()
+            preferred_width.type = "pct"
+            preferred_width.w = share
             cell.vertical_alignment = WD_CELL_VERTICAL_ALIGNMENT.CENTER
             p = cell.paragraphs[0]
             p.paragraph_format.space_after = Pt(3)
