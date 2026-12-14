@@ -19,10 +19,30 @@ import zipfile
 
 
 SCHEMA = "bid-response-zh.sources.v1"
+PROCUREMENT = {"tender", "template", "amendment", "procurement", "addendum"}
 WORD = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
 SHEET = "{http://schemas.openxmlformats.org/spreadsheetml/2006/main}"
 REL = "{http://schemas.openxmlformats.org/officeDocument/2006/relationships}"
 IMAGES = {".png", ".jpg", ".jpeg", ".tif", ".tiff", ".webp", ".bmp", ".gif", ".heic"}
+
+
+def current_rule(source):
+    return (source.get("role") in PROCUREMENT and source.get("current") is not False
+            and not source.get("superseded_by"))
+
+
+def scope_issue(source, project):
+    """Only explicitly restricted sources have to match a particular scope."""
+    if source.get("current") is False or source.get("superseded_by") or source.get("role") in {"historical", "reference", "draft"}:
+        return "来源已失效或仅供参考，请核对本轮原件"
+    quote = project.get("quote")
+    for field, label in (("package", "标包"), ("stage", "阶段"), ("round", "轮次")):
+        target = project.get(field)
+        if field == "round" and not target and isinstance(quote, dict):
+            target = quote.get("round")
+        if source.get(field) and source[field] != target:
+            return f"来源限定的{label}与本轮不符或本轮范围不明"
+    return ""
 
 
 def note(source, locator, reason):

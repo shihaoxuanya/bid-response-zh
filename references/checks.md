@@ -1,5 +1,9 @@
 # 响应文件底账与独立质检
 
+以[画像](profile.md)核定的对象、包和阶段为界。证据确实限用于某包或阶段时才在 evidence 条目写 `package`、`stage`，值与本轮同名字段精确对应。人员、版本或标的需要逐项匹配时，在 criterion 和对应证据中分别填写 `person`、`version` 或 `item`，沿用同一原文标识。核对授权书范围、签发主体、原件和有效时间。材料不适用只说明该证据不足，否决条件另查本次原文。
+
+先列可能导致无法参与、无效或无法递交的问题，再列评分损失、证据和一致性风险，最后列一般排版问题。每项注明依据、发生位置、影响、具体修改及待决人。根据本轮范围补做[评审与交叉比对](evaluation.md)和[暗标及电子交付](delivery.md)。机器检查的 blocker 表示需要优先处理的矛盾，具体评审后果由项目条款决定。
+
 先对照本轮有效招标文件及补遗核查格式。按适用分册或表单逐项回读明示的规定，例如字号、行距类型、页边距、表头底色及编号。已有段和新增段都要覆盖；原稿或技能默认值与规定冲突处须在交付前纠正。其余属性再与同类原稿比较。
 
 本轮有正文统一或补写时，在保存后重开的 Word 文档中，比较同一章节的修正段和新增段。段落设置里的“固定值 22 磅”“最小值 22 磅”和“多倍行距”有不同的换行效果，要核对类型、单位及数值。在测试副本按回车再写一段，确认继承的是已按招标规定校准的样式。最后核对章节跨页处，更新受影响的目录和评标索引。操作见[正文格式统一与续写](body-text.md)。
@@ -13,6 +17,8 @@ py -3 -X utf8 scripts/check_package.py "D:/本项目/project.json"
 Python 3.9 及以上，无外部依赖。退出码 `0` 表示已登记、受支持的机器检查均通过，`1` 表示有 `pending` 待办或 `blocker` 矛盾或缺件，`2` 表示输入结构、文件读取或命令参数有误。脚本不生成“可提交”结论。正式件仍需对照原文检查漏提条款与交付清单，逐页核对模板、签章、图像清晰度、索引和版式，并按项目要求核对客户端及加密环节。
 
 ## 最小可运行样例
+
+回读也可直接用清册的 `line[2]`、`word/document.xml/block[3]`、`word/document.xml/block[4]/row[2]`、`参数!B2` 或 `PDF:p2`。Word 块号包含表格，段号仅数段落。回读结果与可见原文不同时，核对修订、合并格、公式、文本框和原件版次。
 
 整包复核使用 `python scripts/check_package.py project.json --read-evidence`。用于确定结论的每项证据填写原件的真实 `excerpt`，并用 `read_locator` 指定可读位置（如 `line:2`、`docx:t1:r2:c2`、`xlsx:参数!B2` 或有文字层 PDF 的 `pdf:p:2`）。证据的普通 locator 仍可写人用的页码。脚本会核对原位是否含摘录及完整型号，编制人员还须复核数值是否属于同一参数列、单位和对象。跨页、图像或无法提取的内容，应看原页后填写 `visual_check` 的 locator、observed 和 source_sha256，沿用前述人工定位并记清所见。脚本只检查这份目视记录和版本，不将其标成机器识图。
 
@@ -45,8 +51,8 @@ py -3 -X utf8 scripts/check_package.py (Join-Path $bidCheckDemo "project.json")
 | 字段 | 格式及核对口径 |
 | --- | --- |
 | `as_of` | `YYYY-MM-DD`。根据本项目指定的证据核验日期填写；各条款基准不同的，记录差异并分别复核。有效期起、止日均计入。 |
-| `subject`、`model` | 本项目投标主体和默认所投型号。联合体成员、制造商证书、多型号或同包多品目，应逐条填写 `criterion.subject/model`。服务或格式要求可不设型号。 |
-| `sources[]` | `{id,role,path}`。例如 `role` 可为 tender、addendum、spec、price。报价依据可增 `round` 核对轮次。文件路径均相对于底账所在目录，不支持绝对路径和 `..`。扫描来源、证据、模板均保留原件。 |
+| `subject`、`model` | 本轮参与方和已选型号。联合体成员、制造商证书、多型号或同包多品目，应逐条填写 `criterion.subject/model`。服务或格式要求可不设型号。 |
+| `sources[]` | `{id,role,path}`。采购依据可用 procurement、tender、template、amendment、addendum。按用途区分证据 evidence、核准价 approved_price、评审记录 evaluation_record、参考资料 reference、历史稿 historical 和人工稿 draft。只有确有限定的来源才填 `package`、`stage`、`round`，与底账顶层或报价轮次核对。文件路径相对于底账所在目录，不支持绝对路径和 `..`。扫描来源、证据、模板均保留原件。 |
 | `outputs[]` | `{id,role,path}`。可用 response、form、quote；须独立交付的附件逐件用 `role:"attachment"` 并填 `source_id` 指向来源。内部清单用 `role:"internal"`。来源与输出需有独立实体，不得用不同 ID 重报同一文件。 |
 | `delivery_dir` | 可选的正式交付专用子目录。提供后比对实际目录树，任一额外文件、放错位置的产物或内部文件混入交付目录均报告。有单列要求的表格须在规划阶段逐一登记，脚本无法凭空发现清单和磁盘同时漏列的表格。 |
 | `evidence[]` | `{id,source_id,locator,subject}`，另按需加 `model,metric,value,unit,valid_from,valid_until`。用真实来源实体，位置可写页/节/表格。未设日期代表未声明，不作永久有效推断。 |
@@ -56,6 +62,7 @@ py -3 -X utf8 scripts/check_package.py (Join-Path $bidCheckDemo "project.json")
 | `requirements[].criterion` | 例如 `{"subject":"制造商乙","model":"X24","metric":"千兆电口数","op":">=","value":"48","unit":"口"}`。运算符限 `>= > <= < =`；至少写比较符、值、单位。遇同单位不同指标同时在材料中填同一 metric。服务数值可以没有型号；参数依赖报价选型而当前型号未定时增加 `model_required:true`。任一有效材料的数值相互矛盾即提出复核。数值字串支持十进制，保持单位完全相同；等效替代、量纲转换或范围条件需先核原件并留依据。 |
 | `requirements[].validity_required` | 设为 true 时，证明材料须有可核的 `valid_until`。若原件明确长期有效，可单独复核并说明；不要为了通过检查编造止日。 |
 | `price_required`、`quote` | 本轮是否要求报价填 true/false，未知或未填则 pending。应报价但价格未确认可暂缺 quote，并继续生成其他草稿。 |
+| `quote.ceiling` | 仅在本轮有明确总价上限且币种、金额单位、含税范围与报价一致时填写，如 `{"source_id":"T","locator":"xlsx:控制表!C2","currency":"CNY","op":"<=","value":3300}`。按原文区分 `<` 与 `<=`，定位到能独立读出金额的原位。预算单独记录，分项、费率与阶梯限价按原文另核。 |
 
 来源、产物、证据和条款四个数组必须出现，尚无材料时相应数组可为空。各数组内 ID 独立且唯一。多个有效证明中数值冲突，或已知原件与历史文字不符，先填冲突或待办，人工核清材料版本及适用对象后再登记该项用于结论的证据。证明页码、原文含义和电子签章状态需人工核验；脚本对参数核对的是底账抄录值及其关联的实际文件，不能替代阅读原件。未列入条款的证据不会自动被发现。
 

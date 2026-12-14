@@ -5,7 +5,7 @@ import json
 from pathlib import Path
 import sys
 
-PROCUREMENT = {"tender", "template", "amendment", "procurement"}
+from read_sources import PROCUREMENT, current_rule
 
 
 def load(path):
@@ -65,8 +65,14 @@ def audit(inventory, project, root):
         if item:
             matched_raw.add(item["source_id"])
         if role not in PROCUREMENT:
-            if role not in {"evidence","historical","quote","company","reference","proof","approved_price"}:
+            if role not in {"evidence","historical","quote","company","reference","proof","approved_price","price","draft","evaluation_record"}:
                 flag(sid, "来源角色待确认；请明确其是否属于采购依据")
+            continue
+        if not current_rule(source):
+            if not source.get("superseded_by") and not source.get("reason"):
+                flag(sid, "请记录整份依据失效的原因或替代来源")
+            if source.get("superseded_by") and not current_rule(sources.get(source["superseded_by"], {})):
+                flag(sid, "未找到有效替代依据，须核实变更范围")
             continue
         results["采购来源数"] += 1
         if not item:

@@ -13,6 +13,8 @@ from decimal import Decimal, InvalidOperation, ROUND_DOWN, ROUND_HALF_EVEN, ROUN
 from pathlib import Path, PureWindowsPath
 from xml.etree import ElementTree as ET
 
+from read_sources import current_rule, hash_file, scope_issue, word_flow, word_text
+
 
 OPS = {">=": operator.ge, ">": operator.gt, "<=": operator.le, "<": operator.lt, "=": operator.eq}
 ROUNDS = {"half_up": ROUND_HALF_UP, "half_even": ROUND_HALF_EVEN, "down": ROUND_DOWN}
@@ -75,6 +77,8 @@ def safe_path(root, raw):
 def read_position(path, locator):
     """Read small factual fields, never execute workbook formulas or macros."""
     suffix = path.suffix.lower()
+    locator = re.sub(r"^line\[([1-9]\d*)\]$", r"line:\1", locator)
+    locator = re.sub(r"^PDF:p([1-9]\d*)$", r"pdf:p:\1", locator)
     page = re.fullmatch(r"pdf:p:([1-9]\d*)", locator)
     if page and suffix == ".pdf":
         try:
@@ -93,8 +97,9 @@ def read_position(path, locator):
         raise ValueError("指定文本行不存在")
     para = re.fullmatch(r"docx:p:([1-9]\d*)", locator)
     cell = re.fullmatch(r"docx:t([1-9]\d*):r([1-9]\d*):c([1-9]\d*)", locator)
-    excel = re.fullmatch(r"xlsx:(.+)!([A-Z]{1,3}[1-9]\d*)", locator)
-    if not ((suffix == ".docx" and (para or cell)) or (suffix == ".xlsx" and excel)):
+    block = re.fullmatch(r"word/document\.xml/block\[([1-9]\d*)\](?:/row\[([1-9]\d*)\])?", locator)
+    excel = re.fullmatch(r"(?:xlsx:)?(.+)!([A-Z]{1,3}[1-9]\d*)", locator)
+    if not ((suffix == ".docx" and (para or cell or block)) or (suffix == ".xlsx" and excel)):
         raise ValueError("该文件类型或定位式需人工回读")
     with zipfile.ZipFile(path) as package:
         def xml(member):
@@ -106,6 +111,15 @@ def read_position(path, locator):
             body = xml("word/document.xml").find("w:body", NS)
             if body is None:
                 raise ValueError("Word 正文缺失")
+            if block:
+                node = list(word_flow(body))[int(block[1]) - 1]
+                if block[2]:
+                    row = node.findall("w:tr", NS)[int(block[2]) - 1]
+                    return " | ".join("\n".join(word_text(p) for p in word_flow(tc) if p.tag.endswith("}p"))
+                                      for tc in row.findall("w:tc", NS))
+                if not node.tag.endswith("}p"):
+                    raise ValueError("请定位到具体表行")
+                return word_text(node)
             if para:
                 element = body.findall("w:p", NS)[int(para[1]) - 1]
             else:
@@ -160,7 +174,7 @@ class Audit:
 
     def files_check(self):
         if not self.sources:
-            self.flag("sources", "未列入招标来源")
+            self.flag("sources", "未列入采购依据")
         if not self.outputs:
             self.flag("outputs", "尚未建立交付清单", "pending")
         known = {}
@@ -177,6 +191,8 @@ class Audit:
                     if identity in known:
                         self.flag(at, f"与 {known[identity]} 指向同一文件，检查交付清单")
                     known[identity] = at
+                    if rec.get("sha256") and rec["sha256"] != hash_file(path):
+                        self.flag(at, "文件与登记版本不一致，请重新确认条款、证据或成稿位置")
                     self.files[group][key] = path
                 except (ValueError, OSError, RuntimeError) as exc:
                     self.flag(at, f"路径无效：{exc}")
@@ -243,6 +259,9 @@ class Audit:
         if scope != "applicable":
             self.flag(at + ".scope", "未登记有效的适用范围")
             return
+        source = self.sources.get(string(req.get("source_id")), {})
+        if not current_rule(source) or scope_issue(source, self.manifest):
+            self.flag(at + ".source_id", "适用条款缺少本轮有效采购依据，请核实版本与来源用途")
         if status not in {"met", "negative", "missing", "conflict", "pending"}:
             self.flag(at + ".status", "状态无效")
             return
@@ -290,6 +309,11 @@ class Audit:
             if ev is None:
                 self.flag(loc, "证据 ID 未登记")
                 continue
+            origin = self.sources.get(string(ev.get("source_id")), {})
+            issue = scope_issue(ev, self.manifest) or scope_issue(origin, self.manifest)
+            if issue:
+                self.flag(loc, issue)
+                continue
             if status not in {"met", "negative"}:
                 continue
             if not subject or subject != string(ev.get("subject")):
@@ -298,6 +322,9 @@ class Audit:
             if model and model != string(ev.get("model")):
                 self.flag(loc, "材料型号与选定型号不一致")
                 continue
+            for field, label in (("version", "版本"), ("person", "人员"), ("item", "标的")):
+                if crit.get(field) and crit[field] != ev.get(field):
+                    self.flag(loc, f"证明的{label}缺失或与本条要求不符")
             if self.read_evidence:
                 self.check_excerpt(loc, ev, model, numeric)
             if any(ev.get(f) is not None and day(ev[f]) is None for f in ("valid_from", "valid_until")):
@@ -382,9 +409,30 @@ class Audit:
         except (ValueError, OSError, KeyError, IndexError, RuntimeError, ET.ParseError, zipfile.BadZipFile) as exc:
             self.flag(place, f"无法自动回读，需核验：{exc}", "pending")
 
+    def check_ceiling(self, q, total):
+        """Only compare a documented, same-currency overall limit for this round."""
+        cap = q["ceiling"]
+        if not isinstance(cap, dict):
+            raise InvalidManifest("quote.ceiling 应为对象")
+        key = string(cap.get("source_id"))
+        origin = self.sources.get(key, {})
+        value, op = number(cap.get("value")), string(cap.get("op"))
+        at = "quote.ceiling"
+        if not current_rule(origin) or scope_issue(origin, self.manifest) or scope_issue(cap, self.manifest):
+            self.flag(at, "总价限价缺本轮有效的采购依据")
+        elif value is None or total is None or op not in {"<", "<="} or not string(cap.get("currency")) or cap["currency"] != q.get("currency"):
+            self.flag(at, "请核实总价限价、边界条件及同口径币种", "pending")
+        else:
+            self.amount_at(at, self.files["sources"].get(key), string(cap.get("read_locator") or cap.get("locator")), value)
+            if not OPS[op](total, value):
+                self.flag(at, f"本轮总价 {total} 不符合登记的限价条件 {op} {value}，请核实适用口径")
+
     def quote_check(self):
         q = self.manifest.get("quote")
         required = self.manifest.get("price_required")
+        if self.manifest.get("price_forbidden") is True:
+            if required is True or q is not None or any(o.get("role") == "quote" for o in self.outputs.values()):
+                self.flag("quote", "本轮禁止报价，请核对交付件、轮次及报价设置")
         if required is not True and required is not False:
             self.flag("price_required", "本标包本轮是否要求报价待确认", "pending")
         if q is None:
@@ -402,9 +450,10 @@ class Audit:
         source = self.files["sources"].get(string(q.get("source_id")))
         if source is None:
             self.flag("quote.source_id", "缺少本轮报价依据文件")
-        source_round = self.sources.get(string(q.get("source_id")), {}).get("round")
-        if source_round is not None and source_round != q.get("round"):
-            self.flag("quote.source_id", "依据文件登记的轮次与本轮不一致")
+        origin = self.sources.get(string(q.get("source_id")), {})
+        issue = scope_issue(origin, self.manifest) or scope_issue(q, self.manifest)
+        if issue:
+            self.flag("quote.source_id", issue)
         lines = indexed(q.get("lines"), "quote.lines")
         if not lines:
             self.flag("quote.lines", "本轮未列报价明细", "pending")
@@ -432,6 +481,8 @@ class Audit:
                     if locator:
                         self.amount_at(at + "." + field + "_locator", source, locator, expected)
             total = number(q.get("total"))
+            if "ceiling" in q:
+                self.check_ceiling(q, total)
             if len(calculated) == len(lines):
                 expected = sum(calculated.values(), Decimal(0)) if aggregation == "line_then_sum" else rounded(raw_sum)
                 if total != expected:
@@ -474,6 +525,7 @@ def main():
     except (OSError, ValueError, InvalidOperation, RecursionError) as exc:
         print(json.dumps({"status": "invalid", "error": str(exc)}, ensure_ascii=False))
         return 2
+    audit.findings.sort(key=lambda finding: finding["level"] != "blocker")
     print(json.dumps({"status": "review" if audit.findings else "checked",
                       "scope": "只核对已登记的结构化数据和支持的文件位置；正式提交条件需单独复核。",
                       "findings": audit.findings}, ensure_ascii=False, indent=2))

@@ -1,5 +1,5 @@
 interface:
-  display_name: "投标响应文件编制"
-  short_description: "按招标原表逐条响应，结合参考资料编写技术方案与配图，生成多级标题并核查交付材料"
-  default_prompt: "用 $bid-response-zh 根据这个项目的采购文件、补遗和企业资料编制本轮响应文件，将缺件和待确认事项集中列给我。"
+  display_name: "中文投标与采购响应编制及审核"
+  short_description: "按项目识别采购规则与专业要求，编制或审核各行业的申请、应答及报价文件"
+  default_prompt: "用 $bid-response-zh 识别本项目和当前阶段，按有效采购文件编制或审核本轮成果，优先列出影响参与、评审及递交的问题。"
 
