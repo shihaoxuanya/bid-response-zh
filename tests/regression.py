@@ -13,6 +13,7 @@ from openpyxl import load_workbook
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 from check_package import Audit, read_position
+from check_letter import compare, filled_text
 from compose_response import compose
 from coverage import audit as coverage
 from evaluate import evaluate
@@ -400,6 +401,38 @@ def specific(root, check, text, industry, method, streams, sections, task):
     return check(folder)
 
 
+def fixed_letter(root):
+    original = "附件 3：投标函\n项目：____，编号：____。\n报价______（用文字和数字表示）\n代表：____（签字）"
+    edits = [dict(line=2, column=4, expect="____", value="保洁", basis="项目名称栏"),
+             dict(line=2, column=12, expect="____", value="A12345", basis="项目编号栏")]
+    save(root / "填报.json", edits)
+    (root / "原函.txt").write_text(original, encoding="utf-8")
+    filled = filled_text(original, edits)
+    assert filled == original.replace("项目：____，编号：____。", "项目：保洁，编号：A12345。")
+    doc = Document()
+    for line in filled.split("\n"):
+        p = doc.add_paragraph()
+        p.add_run(line[:3])
+        p.add_run(line[3:])
+    path = root / "投标函.docx"
+    doc.save(path)
+    actual = "\n".join(p.text for p in Document(path).paragraphs)
+    (root / "成稿回读.txt").write_text(actual, encoding="utf-8")
+    assert compare(original, actual, edits)["matched"]
+    for before, after in [("附件 3：", "3. "), ("，", ","), ("编号", "项目编号"),
+                          ("A12345", "A12346"), ("用文字和数字表示", "大写"),
+                          ("（签字）", ""), ("保洁", "保洁，免费延保一年")]:
+        assert not compare(original, actual.replace(before, after), edits)["matched"]
+    assert not compare(original, actual + "。", edits)["matched"]
+    for bad in [edits * 2, [dict(edits[0], expect="__X_")], [dict(edits[0], basis="")]]:
+        try:
+            compare(original, actual, bad)
+        except ValueError:
+            continue
+        raise AssertionError("错误或重复的填报位置未被拦截")
+    return "回读 Word 函件，保留原题、括注和签字栏，检出同句增改、错填、删除和标点差异"
+
+
 CASES = [
     ("政府信息化集成", integration),
     ("央企服务器与存储", equipment),
@@ -419,6 +452,7 @@ CASES = [
     ("人工最新版局改", lambda r: specific(r, volumes.latest,
         "行业：科研\n采购方式：单一来源采购\n标的类型：仪器供货", "科研", "单一来源采购", ["goods"], [], "仅补验收段落")),
     ("无行业模板的样件遴选", nonstandard),
+    ("指定投标函逐字核对", fixed_letter),
 ]
 
 
