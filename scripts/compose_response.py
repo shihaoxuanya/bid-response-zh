@@ -131,6 +131,12 @@ def configure_series(doc, source_styles, members, anchor, forced_starts):
                 formats[local - 1] = (kind, pattern)
         seen.add(local)
         planned[index] = (styles[local - 1], text, False)
+    # A separately bound attachment can keep its label outside the four counters.
+    if not offset and parent_numbers:
+        prefix = ".".join(str(n) for n in parent_numbers)
+        for i in range(len(styles)):
+            counters = ".".join("%" + str(n) for n in range(1, i + 2))
+            formats[i] = ("decimal", prefix + "." + counters)
     bind_outline(doc, styles, forced_starts if forced_starts is not None else starts, formats)
     for level, style in enumerate(styles, offset):
         style.element.get_or_add_pPr().find(qn("w:outlineLvl")).set(qn("w:val"), str(level))
@@ -142,9 +148,13 @@ def prepare_headings(doc, spec):
     styles = [doc.styles[f"Heading {n}"] for n in range(1, 5)]
     headings = {}
     sparse = sparse_procurement_headings(spec["blocks"])
-    base = (0, 0, ())
+    label = spec.get("heading_prefix", "")
+    if not isinstance(label, str) or (label and not re.fullmatch(r"[0-9]+(?:\.[0-9]+)*", label)):
+        raise ValueError("heading_prefix 应为无末尾句点的固定数字前缀，如 10 或 2.1")
+    base = (0, 0, tuple(label.split(".")) if label else ())
     series = {base: []}
     anchors = {}
+    previous_level = 0
     for index, block in enumerate(spec["blocks"], 1):
         if not isinstance(block, dict) or block.get("kind") != "heading":
             continue
@@ -166,10 +176,21 @@ def prepare_headings(doc, spec):
                              (numeric and not (numeric["sep"].isspace() and MEASURE.match(numeric["title"]))))
             if fixed:
                 headings[index] = (styles[level - 1], text, True)
-                if index in sparse:
-                    anchors[level] = (index, level, sparse[index])
+                numbers = sparse.get(index)
+                if numbers is None and block.get("preserve_heading") and not is_file_title(text, attachment):
+                    # Keep the fixed title verbatim. Its number only scopes its children.
+                    parsed = legacy_prefix(title_text(text, numbered=True), level)
+                    if parsed:
+                        numbers = parsed[0]
+                        if len(numbers) == 1 and level > 1 and current[1] == level - 1:
+                            numbers = current[2] + numbers
+                if numbers:
+                    anchors[level] = (index, level, numbers)
             else:
+                if level > previous_level + 1:
+                    raise ValueError(f"自拟标题跳级，缺少上级标题（{level - 1} 级）")
                 series.setdefault(current, []).append((index, level, text, prefix))
+            previous_level = level
         except ValueError as exc:
             raise ValueError(f"第 {index} 个内容块：{exc}") from exc
     for anchor, members in series.items():
